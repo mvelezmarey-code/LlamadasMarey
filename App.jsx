@@ -444,7 +444,21 @@ export default function App() {
     if (cer) setPerdidasCerradas(cer);
   }, []);
 
-  useEffect(() => { if (userData) fetchPerdidas(); }, [userData, fetchPerdidas]);
+  // Carga inicial + respaldo: refresca sola cada 15s y al instante al volver a la pestana,
+  // asi la lista nunca se queda vieja aunque el realtime se caiga.
+  useEffect(() => {
+    if (!userData) return;
+    fetchPerdidas();
+    const iv = setInterval(fetchPerdidas, 15000);
+    const alVolver = () => { if (document.visibilityState === "visible") fetchPerdidas(); };
+    document.addEventListener("visibilitychange", alVolver);
+    window.addEventListener("focus", fetchPerdidas);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", alVolver);
+      window.removeEventListener("focus", fetchPerdidas);
+    };
+  }, [userData, fetchPerdidas]);
 
   /* Actualizar: recarga la lista y pide a la funcion que revise en Resend los correos recientes */
   const [sync, setSync] = useState({ busy: false, msg: "" });
@@ -465,14 +479,29 @@ export default function App() {
 
   useEffect(() => {
     if (!userData) return;
-    const ch = supabase.channel("perdidas_rt")
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "llamadas_perdidas" }, (p) => { mostrarAviso(p.new, "nueva"); fetchPerdidas(); })
-      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "llamadas_perdidas" }, (p) => {
-        if (p.new.estado !== "cerrada" && p.old && p.new.veces > (p.old.veces || 0)) mostrarAviso(p.new, "repite");
-        fetchPerdidas();
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
+    let ch;
+    const suscribir = () => {
+      ch = supabase.channel("perdidas_rt")
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: "llamadas_perdidas" }, (p) => { mostrarAviso(p.new, "nueva"); fetchPerdidas(); })
+        .on("postgres_changes", { event: "UPDATE", schema: "public", table: "llamadas_perdidas" }, (p) => {
+          if (p.new.estado !== "cerrada" && p.old && p.new.veces > (p.old.veces || 0)) mostrarAviso(p.new, "repite");
+          fetchPerdidas();
+        })
+        .subscribe();
+    };
+    suscribir();
+    // Un tab en segundo plano suele matar el socket del realtime: al volver, reconecta y recarga.
+    const reconectar = () => {
+      if (document.visibilityState !== "visible") return;
+      supabase.removeChannel(ch);
+      suscribir();
+      fetchPerdidas();
+    };
+    document.addEventListener("visibilitychange", reconectar);
+    return () => {
+      document.removeEventListener("visibilitychange", reconectar);
+      supabase.removeChannel(ch);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userData, fetchPerdidas]);
 
